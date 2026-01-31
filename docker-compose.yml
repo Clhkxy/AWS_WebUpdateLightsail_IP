@@ -1,0 +1,27 @@
+services:
+  # Python 后端服务
+  lightsail-web:
+    build: .
+    container_name: lightsail_app
+    restart: always
+    # 不再直接映射 5000 到外网，仅限 Docker 内部访问
+
+  # Caddy 代理服务
+  caddy:
+    image: caddy:latest
+    container_name: caddy_proxy
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # 启用 HTTP/3
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - lightsail-web
+
+volumes:
+  caddy_data:
+  caddy_config:

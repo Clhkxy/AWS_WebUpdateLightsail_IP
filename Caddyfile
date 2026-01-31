@@ -1,0 +1,12 @@
+aws.cly.ovh {
+    # 反向代理到 flask 容器，使用容器名访问
+    reverse_proxy lightsail-web:5000
+
+    # 启用 Gzip 压缩，提高加载速度
+    encode gzip
+
+    # 日志记录（可选）
+    log {
+        output file /data/access.log
+    }
+}

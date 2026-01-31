@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AWS Lightsail 高级管理器</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background-color: #f8f9fa; padding-top: 15px; font-size: 14px; }
+        .card { border: none; border-radius: 10px; box-shadow: 0 4px 10px rgba(0,0,0,0.08); margin-bottom: 20px; }
+        .status-running { color: #198754; font-weight: bold; }
+        .status-stopped { color: #dc3545; font-weight: bold; }
+        #loadingOverlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(255,255,255,0.8); display: none;
+            flex-direction: column; justify-content: center; align-items: center; z-index: 9999;
+        }
+        .msg-container { position: sticky; top: 10px; z-index: 1000; }
+        .btn-action { min-width: 60px; }
+    </style>
+</head>
+<body>
+
+<div id="loadingOverlay">
+    <div class="spinner-border text-primary" role="status"></div>
+    <div class="mt-2 text-primary fw-bold">正在与 AWS 同步...</div>
+</div>
+
+<div class="container">
+    <div id="messageArea" class="msg-container"></div>
+
+    <h3 class="text-center mb-4 text-primary">Lightsail 控制面板</h3>
+    
+    <div class="card p-3">
+        <div class="row g-2">
+            <div class="col-12 col-md-4">
+                <input type="password" id="access_key" class="form-control" placeholder="AWS Access Key">
+            </div>
+            <div class="col-12 col-md-4">
+                <input type="password" id="secret_key" class="form-control" placeholder="AWS Secret Key">
+            </div>
+            <div class="col-6 col-md-2">
+                <select id="region" class="form-select">
+                    {% for r in regions %}
+                    <option value="{{ r.id }}">{{ r.name }} [{{ r.id }}]</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <button onclick="query()" class="btn btn-primary w-100">查询</button>
+            </div>
+        </div>
+        <div class="mt-2 text-end">
+            <small class="text-muted" style="cursor:pointer;" onclick="clearSaved()">[清除浏览器保存的密钥]</small>
+        </div>
+    </div>
+
+    <div id="results" style="display:none;">
+        <h5 class="mb-3">服务器实例 (Instances)</h5>
+        <div class="table-responsive card p-2">
+            <table class="table align-middle" id="instanceTable">
+                <thead class="table-light"><tr><th>名称</th><th>状态</th><th>IPv4</th><th>IPv6</th><th>管理操作</th></tr></thead>
+                <tbody></tbody>
+            </table>
+        </div>
+
+        <div class="d-flex justify-content-between align-items-center mb-3 mt-4">
+            <h5>静态 IP 地址 (Static IPs)</h5>
+            <button class="btn btn-sm btn-success" onclick="createIp()">+ 申请新IP</button>
+        </div>
+        <div class="table-responsive card p-2">
+            <table class="table align-middle" id="ipTable">
+                <thead class="table-light"><tr><th>名称</th><th>公网地址</th><th>当前绑定</th><th>操作</th></tr></thead>
+                <tbody></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+// 初始化：从 localStorage 加载数据
+window.onload = () => {
+    if(localStorage.getItem('aws_access_key')) {
+        document.getElementById('access_key').value = localStorage.getItem('aws_access_key');
+        document.getElementById('secret_key').value = localStorage.getItem('aws_secret_key');
+        document.getElementById('region').value = localStorage.getItem('aws_region');
+    }
+};
+
+function saveInputs() {
+    localStorage.setItem('aws_access_key', document.getElementById('access_key').value);
+    localStorage.setItem('aws_secret_key', document.getElementById('secret_key').value);
+    localStorage.setItem('aws_region', document.getElementById('region').value);
+}
+
+function clearSaved() {
+    localStorage.clear();
+    alert("本地保存的信息已清除");
+    location.reload();
+}
+
+function showMsg(text, type='info') {
+    const area = document.getElementById('messageArea');
+    const color = type === 'error' ? 'danger' : type;
+    area.innerHTML = `
+        <div class="alert alert-${color} alert-dismissible fade show shadow-sm" role="alert">
+            ${text}
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+    `;
+    setTimeout(() => {
+        const btn = area.querySelector('.btn-close');
+        if(btn) btn.click();
+    }, 4000);
+}
+
+function showLoading(show) {
+    document.getElementById('loadingOverlay').style.display = show ? 'flex' : 'none';
+}
+
+async function apiRequest(url, payload) {
+    saveInputs();
+    showLoading(true);
+    try {
+        const baseData = {
+            access_key: document.getElementById('access_key').value,
+            secret_key: document.getElementById('secret_key').value,
+            region: document.getElementById('region').value
+        };
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({...baseData, ...payload})
+        });
+        const result = await res.json();
+        if(!result.success) showMsg("错误: " + result.error, "error");
+        return result;
+    } catch (e) {
+        showMsg("网络错误，请检查后端运行状态", "error");
+        return null;
+    } finally {
+        showLoading(false);
+    }
+}
+
+async function query() {
+    const data = await apiRequest('/query', {});
+    if (data && data.success) {
+        document.getElementById('results').style.display = 'block';
+        showMsg("数据加载完成", "success");
+        
+        // 渲染实例列表
+        const instBody = document.querySelector('#instanceTable tbody');
+        instBody.innerHTML = data.instances.map(i => `
+            <tr>
+                <td><strong>${i.name}</strong></td>
+                <td><span class="${i.state === 'running' ? 'status-running' : 'status-stopped'}">${i.state}</span></td>
+                <td><small>${i.ip}</small></td>
+                <td><small class="text-muted">${i.ipv6}</small></td>
+                <td>
+                    <div class="btn-group">
+                        <button class="btn btn-sm btn-outline-primary btn-action" onclick="instanceAction('${i.name}', 'start')">启动</button>
+                        <button class="btn btn-sm btn-outline-warning btn-action" onclick="instanceAction('${i.name}', 'reboot')">重启</button>
+                        <button class="btn btn-sm btn-outline-danger btn-action" onclick="instanceAction('${i.name}', 'stop')">停止</button>
+                    </div>
+                </td>
+            </tr>
+        `).join('');
+
+        // 渲染IP列表
+        const ipBody = document.querySelector('#ipTable tbody');
+        const instOptions = data.instances.map(i => `<option value="${i.name}">${i.name}</option>`).join('');
+        ipBody.innerHTML = data.static_ips.map(ip => `
+            <tr>
+                <td>${ip.name}</td>
+                <td><code>${ip.ip}</code></td>
+                <td><small>${ip.attachedTo}</small></td>
+                <td>
+                    <div class="input-group input-group-sm" style="min-width: 200px;">
+                        <select id="sel-${ip.name}" class="form-select">
+                            <option value="">绑定到...</option>
+                            ${instOptions}
+                        </select>
+                        <button class="btn btn-success" onclick="attachIp('${ip.name}')">绑定</button>
+                        <button class="btn btn-outline-danger" onclick="releaseIp('${ip.name}')">释放</button>
+                    </div>
+                </td>
+            </tr>
+        `).join('');
+    }
+}
+
+async function instanceAction(name, action) {
+    const data = await apiRequest('/instance_action', {instance_name: name, action: action});
+    if(data && data.success) {
+        showMsg(`已请求对 ${name} 执行 ${action} 操作`, "success");
+        setTimeout(query, 3000); // 延迟刷新以等待AWS状态变更
+    }
+}
+
+async function createIp() {
+    const data = await apiRequest('/create_ip', {});
+    if(data && data.success) {
+        showMsg(`静态IP ${data.name} 申请成功`, "success");
+        query();
+    }
+}
+
+async function attachIp(ipName) {
+    const instName = document.getElementById(`sel-${ipName}`).value;
+    if(!instName) { showMsg("请先在下拉框选择服务器", "warning"); return; }
+    const data = await apiRequest('/manage_ip', {action: 'attach', ip_name: ipName, instance_name: instName});
+    if(data && data.success) {
+        showMsg("绑定指令已发送", "success");
+        query();
+    }
+}
+
+async function releaseIp(ipName) {
+    if(!confirm(`确定释放静态IP: ${ipName}?`)) return;
+    const data = await apiRequest('/manage_ip', {action: 'release', ip_name: ipName});
+    if(data && data.success) {
+        showMsg("IP 已释放", "success");
+        query();
+    }
+}
+</script>
+</body>
+</html>
